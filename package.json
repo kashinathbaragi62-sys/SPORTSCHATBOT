@@ -1,0 +1,30 @@
+{
+  "name": "sportify-ai",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --use-system-ca scripts/dev.js",
+    "dev:client": "vite",
+    "dev:server": "node --use-system-ca server/index.js",
+    "build": "vite build",
+    "start": "node --use-system-ca server/index.js",
+    "test": "node --test server/*.test.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "rollup": "npm:@rollup/wasm-node@^4.70.1",
+    "vite": "^6.1.0"
+  }
+}
