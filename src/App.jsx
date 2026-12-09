@@ -208,6 +208,7 @@ export default function App() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            stream: true,
             message: trimmed,
             history: historyPayload,
             attachments: pendingAttachments.map((att) => ({
@@ -217,6 +218,67 @@ export default function App() {
             })),
           }),
         });
+
+        const contentType = res.headers.get("content-type") || "";
+        if (res.ok && contentType.includes("text/event-stream") && res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          const assistantId = createId();
+          let buffer = "";
+          let fullText = "";
+          let messageCreated = false;
+
+          const upsertAssistantText = (nextText) => {
+            setConversations((prev) =>
+              prev.map((c) => {
+                if (c.id !== targetConvId) return c;
+                const hasMsg = c.messages.some((m) => m.id === assistantId);
+                const nextMessages = hasMsg
+                  ? c.messages.map((m) => (m.id === assistantId ? { ...m, text: nextText } : m))
+                  : [...c.messages, { id: assistantId, role: "assistant", text: nextText }];
+                return { ...c, updatedAt: Date.now(), messages: nextMessages };
+              })
+            );
+          };
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+
+            const frames = buffer.split("\n\n");
+            buffer = frames.pop() || "";
+
+            for (const frame of frames) {
+              const dataLine = frame
+                .split("\n")
+                .find((line) => line.startsWith("data: "));
+              if (!dataLine) continue;
+
+              const payload = JSON.parse(dataLine.slice(6));
+              if (payload.error) {
+                throw new Error(payload.error);
+              }
+              if (payload.chunk) {
+                if (!messageCreated) {
+                  messageCreated = true;
+                  setIsLoading(false);
+                }
+                fullText += payload.chunk;
+                upsertAssistantText(fullText);
+              }
+            }
+          }
+
+          if (!fullText.trim()) {
+            throw new Error("Sportify AI returned an empty response. Please try again.");
+          }
+
+          if (overrideVoiceTriggered || isVoiceModeRef.current) {
+            speakReply(fullText);
+          }
+          return;
+        }
 
         const rawText = await res.text();
         let data = {};

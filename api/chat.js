@@ -1,4 +1,4 @@
-import { executeChatRequest, generateSportifyReply } from "../server/gemini.js";
+import { generateSportifyReply, handleChatHttpRequest } from "../server/gemini.js";
 
 export const config = {
   api: {
@@ -15,8 +15,7 @@ export function createChatHandler(replyFn = generateSportifyReply) {
       return res.status(405).json({ error: "Method not allowed", code: "METHOD_NOT_ALLOWED" });
     }
 
-    const { status, body } = await executeChatRequest(req.body, replyFn);
-    return res.status(status).json(body);
+    return handleChatHttpRequest(req.body, res, { replyFn });
   };
 }
 

@@ -11,7 +11,9 @@ import {
   getCandidateModels,
   getHealthStatus,
   getModel,
+  handleChatHttpRequest,
   sanitizeHistory,
+  streamSportifyReply,
 } from "./gemini.js";
 import { createApp } from "./index.js";
 
@@ -201,4 +203,52 @@ test("serverless /api/health and /api/chat handlers work across platforms", asyn
 
   const execRes = await executeChatRequest({ message: "NBA" }, async ({ message }) => ({ reply: message }));
   assert.equal(execRes.status, 200);
+});
+
+test("streamSportifyReply streams chunks and handleChatHttpRequest emits SSE frames", async () => {
+  const chunks = [];
+  const res = await streamSportifyReply(
+    { message: "Who won Euro 2024?" },
+    {
+      apiKeyOverride: "fake-key",
+      onChunk: (chunk) => chunks.push(chunk),
+      clientFactory: () => ({
+        models: {
+          generateContentStream: async function* () {
+            yield { text: "Spain " };
+            yield { text: "won Euro 2024." };
+          },
+        },
+      }),
+    }
+  );
+
+  assert.deepEqual(chunks, ["Spain ", "won Euro 2024."]);
+  assert.equal(res.reply, "Spain won Euro 2024.");
+
+  const written = [];
+  const headers = {};
+  let ended = false;
+  await handleChatHttpRequest(
+    { stream: true, message: "Hello" },
+    {
+      setHeader(k, v) { headers[k] = v; },
+      write(chunk) { written.push(chunk); },
+      end() { ended = true; },
+      status() { return this; },
+      json() { return this; },
+    },
+    {
+      streamFn: async (_req, { onChunk }) => {
+        onChunk("Fast ");
+        onChunk("reply!");
+        return { reply: "Fast reply!", model: "gemini-3.5-flash-lite" };
+      },
+    }
+  );
+
+  assert.equal(ended, true);
+  assert.match(headers["Content-Type"], /text\/event-stream/);
+  assert.match(written.join(""), /"chunk":"Fast "/);
+  assert.match(written.join(""), /"done":true/);
 });

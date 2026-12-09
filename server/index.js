@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
-import { executeChatRequest, generateSportifyReply, getApiKey, getHealthStatus } from "./gemini.js";
+import { generateSportifyReply, getApiKey, getHealthStatus, handleChatHttpRequest } from "./gemini.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,8 +22,7 @@ export function createApp({ chatHandler = generateSportifyReply } = {}) {
   });
 
   app.post("/api/chat", async (req, res) => {
-    const { status, body } = await executeChatRequest(req.body, chatHandler);
-    res.status(status).json(body);
+    await handleChatHttpRequest(req.body, res, { replyFn: chatHandler });
   });
 
   if (fs.existsSync(path.join(DIST_DIR, "index.html"))) {

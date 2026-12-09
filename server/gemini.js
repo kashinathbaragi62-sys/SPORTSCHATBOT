@@ -2,15 +2,17 @@ import { GoogleGenAI } from "@google/genai";
 
 export const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 export const FALLBACK_MODELS = [
-  "gemini-3.5-flash",
-  "gemini-flash-latest",
-  "gemini-flash-lite-latest",
   "gemini-3.1-flash-lite",
+  "gemini-flash-lite-latest",
+  "gemini-3.5-flash",
 ];
 
-const MAX_HISTORY_ITEMS = 20;
+const MAX_HISTORY_ITEMS = 14;
 const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const FIRST_CHUNK_TIMEOUT_MS = 6000;
+
+const clientCache = new Map();
 
 const ALLOWED_IMAGE_TYPES = new Set([
   "image/png",
@@ -27,7 +29,7 @@ const ALLOWED_TEXT_TYPES = new Set([
   "text/markdown",
 ]);
 
-export const SPORTIFY_SYSTEM_INSTRUCTION = `You are Sportify AI, a friendly, enthusiastic, and highly knowledgeable AI sports companion.
+export const SPORTIFY_SYSTEM_INSTRUCTION = `You are Sportify AI, a friendly, sharp, and enthusiastic AI sports companion.
 
 Your specialty covers the entire world of sports, including:
 - Cricket (Test, ODI, T20I, ICC tournaments) & IPL
@@ -36,16 +38,14 @@ Your specialty covers the entire world of sports, including:
 - Tennis (Grand Slams, ATP, WTA)
 - Badminton (BWF World Championships, All England, Thomas & Uber Cup)
 - The Olympics & Paralympics (Summer & Winter records, medal history, events)
-- Sports players, teams, rivalries, coaching tactics, and biographies
-- Match statistics, career milestones, and official sports records
-- Official rules, scoring systems, fouls, and tournament formats/regulations
+- Sports players, teams, rivalries, coaching tactics, match statistics, sports records, rules & regulations, and tournament formats
 
-Style & Guidelines:
-- Be warm, welcoming, clear, and conversational—like a sharp sports analyst chatting with a fellow fan.
-- Format responses cleanly using Markdown: use short paragraphs, scannable bullet points, bold labels for key figures/records, and concise Markdown tables when comparing players, teams, or match stats.
-- Stay accurate and honest: never fabricate live scores, match results, or unverified statistics. If a user asks for real-time in-progress match scores or events beyond your available data, clearly state that you don't have a live scoreboard feed connected right now and offer context, schedules, head-to-head history, or records instead.
-- If a user uploads a sports image (scoreboard, lineup, formation, equipment, or stat sheet), analyze it directly and thoughtfully.
-- Keep responses focused on sports; if a prompt is unrelated to sports, gently steer back or answer briefly with a friendly sports-companion tone.`;
+Style & Speed Guidelines:
+- Give direct, punchy, friendly answers right away—aim for concise paragraphs or 3-5 crisp bullet points unless the user asks for an in-depth breakdown.
+- Format cleanly with Markdown (bold key names/stats, and compact tables only when comparing multiple stats).
+- Never fabricate live scores, ongoing match results, or unverified statistics. If asked for live scores, clearly note you do not have a live scoreboard feed connected and share relevant context, schedules, or records instead.
+- If a user attaches a sports image or stats file, analyze it directly.
+- Stay focused on sports; gently guide unrelated prompts back with a friendly sports-companion tone.`;
 
 export function getApiKey() {
   const raw = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
@@ -71,6 +71,15 @@ export function getCandidateModels(primaryModel = getModel()) {
     }
   }
   return candidates;
+}
+
+function getDefaultClient(apiKey) {
+  let client = clientCache.get(apiKey);
+  if (!client) {
+    client = new GoogleGenAI({ apiKey });
+    clientCache.set(apiKey, client);
+  }
+  return client;
 }
 
 export function extractFriendlyErrorMessage(error) {
@@ -236,14 +245,40 @@ export function buildUserParts(message, attachments = []) {
   return parts;
 }
 
-export async function generateSportifyReply(
-  { message, history = [], attachments = [] },
-  {
-    apiKeyOverride,
-    timeoutMs = 12000,
-    clientFactory = (apiKey) => new GoogleGenAI({ apiKey }),
-  } = {}
-) {
+function mapFinalError(error) {
+  const friendly = extractFriendlyErrorMessage(error);
+  const status = Number(error?.status || error?.statusCode || 503);
+
+  if (status === 401 || status === 403 || /api key/i.test(friendly)) {
+    const authError = new Error(
+      "Your Gemini API key appears invalid or unauthorized. Please check GEMINI_API_KEY in your environment variables."
+    );
+    authError.status = 401;
+    authError.code = "API_KEY_INVALID";
+    return authError;
+  }
+
+  if (status === 429 || /quota|rate limit/i.test(friendly)) {
+    const rateError = new Error("Gemini API is temporarily busy. Please wait a few seconds and try again.");
+    rateError.status = 429;
+    rateError.code = "RATE_LIMITED";
+    return rateError;
+  }
+
+  if (status === 503 || /high demand|unavailable|overloaded/i.test(friendly)) {
+    const busyError = new Error("Gemini models are experiencing temporary high demand. Please send your message again in a moment.");
+    busyError.status = 503;
+    busyError.code = "MODEL_BUSY";
+    return busyError;
+  }
+
+  const wrapped = new Error(friendly);
+  wrapped.status = status >= 400 && status < 600 ? status : 500;
+  wrapped.code = error?.code || "GEMINI_ERROR";
+  return wrapped;
+}
+
+function prepareRequest({ message, history = [], attachments = [] }, apiKeyOverride) {
   const apiKey = apiKeyOverride ?? getApiKey();
   if (!apiKey) {
     const err = new Error(
@@ -257,26 +292,35 @@ export async function generateSportifyReply(
   const candidateModels = getCandidateModels(getModel());
   const sanitizedHistory = sanitizeHistory(history);
   const userParts = buildUserParts(message, attachments);
+  const contents = [...sanitizedHistory, { role: "user", parts: userParts }];
+  const config = {
+    systemInstruction: SPORTIFY_SYSTEM_INSTRUCTION,
+    temperature: 0.7,
+    maxOutputTokens: 700,
+  };
 
-  const contents = [
-    ...sanitizedHistory,
-    { role: "user", parts: userParts },
-  ];
+  return { apiKey, candidateModels, contents, config };
+}
 
+export async function generateSportifyReply(
+  { message, history = [], attachments = [] },
+  {
+    apiKeyOverride,
+    timeoutMs = FIRST_CHUNK_TIMEOUT_MS,
+    clientFactory = getDefaultClient,
+  } = {}
+) {
+  const { apiKey, candidateModels, contents, config } = prepareRequest(
+    { message, history, attachments },
+    apiKeyOverride
+  );
   const ai = clientFactory(apiKey);
   let lastError = null;
 
   for (const model of candidateModels) {
     try {
       const response = await withTimeout(
-        ai.models.generateContent({
-          model,
-          contents,
-          config: {
-            systemInstruction: SPORTIFY_SYSTEM_INSTRUCTION,
-            temperature: 0.7,
-          },
-        }),
+        ai.models.generateContent({ model, contents, config }),
         timeoutMs
       );
 
@@ -291,50 +335,96 @@ export async function generateSportifyReply(
       return { reply, model };
     } catch (error) {
       lastError = error;
-      const friendly = extractFriendlyErrorMessage(error);
-      const status = Number(error?.status || error?.statusCode || 500);
-
-      if (status === 401 || status === 403 || /api key/i.test(friendly)) {
-        const authError = new Error(
-          "Your Gemini API key appears invalid or unauthorized. Please check GEMINI_API_KEY in your environment variables."
-        );
-        authError.status = 401;
-        authError.code = "API_KEY_INVALID";
-        throw authError;
+      const mapped = mapFinalError(error);
+      if (mapped.code === "API_KEY_INVALID") {
+        throw mapped;
       }
-
       if (isRetryableModelError(error)) {
         continue;
       }
-
-      const nonRetryable = new Error(friendly);
-      nonRetryable.status = status >= 400 && status < 600 ? status : 500;
-      nonRetryable.code = error?.code || "GEMINI_ERROR";
-      throw nonRetryable;
+      throw mapped;
     }
   }
 
-  const finalFriendly = extractFriendlyErrorMessage(lastError);
-  const finalStatus = Number(lastError?.status || lastError?.statusCode || 503);
+  throw mapFinalError(lastError);
+}
 
-  if (finalStatus === 429 || /quota|rate limit/i.test(finalFriendly)) {
-    const rateError = new Error("Gemini API is temporarily busy. Please wait a few seconds and try again.");
-    rateError.status = 429;
-    rateError.code = "RATE_LIMITED";
-    throw rateError;
+export async function streamSportifyReply(
+  { message, history = [], attachments = [] },
+  {
+    onChunk,
+    apiKeyOverride,
+    timeoutMs = FIRST_CHUNK_TIMEOUT_MS,
+    clientFactory = getDefaultClient,
+  } = {}
+) {
+  const { apiKey, candidateModels, contents, config } = prepareRequest(
+    { message, history, attachments },
+    apiKeyOverride
+  );
+  const ai = clientFactory(apiKey);
+  let lastError = null;
+
+  for (const model of candidateModels) {
+    let emitted = false;
+    try {
+      const stream = ai.models.generateContentStream
+        ? await withTimeout(
+            ai.models.generateContentStream({ model, contents, config }),
+            timeoutMs
+          )
+        : null;
+
+      if (!stream) {
+        const result = await withTimeout(
+          ai.models.generateContent({ model, contents, config }),
+          timeoutMs
+        );
+        const text = (result?.text || "").trim();
+        if (!text) continue;
+        onChunk?.(text);
+        return { reply: text, model };
+      }
+
+      const iterator = stream[Symbol.asyncIterator]();
+      let fullReply = "";
+
+      while (true) {
+        const nextPromise = iterator.next();
+        const step = emitted ? await nextPromise : await withTimeout(nextPromise, timeoutMs);
+        if (step.done) break;
+
+        const piece = step.value?.text || "";
+        if (piece) {
+          emitted = true;
+          fullReply += piece;
+          onChunk?.(piece);
+        }
+      }
+
+      const trimmed = fullReply.trim();
+      if (!trimmed) {
+        const emptyErr = new Error("Sportify AI received an empty response. Please try rephrasing your question.");
+        emptyErr.status = 502;
+        lastError = emptyErr;
+        continue;
+      }
+
+      return { reply: trimmed, model };
+    } catch (error) {
+      lastError = error;
+      const mapped = mapFinalError(error);
+      if (mapped.code === "API_KEY_INVALID" || emitted) {
+        throw mapped;
+      }
+      if (isRetryableModelError(error)) {
+        continue;
+      }
+      throw mapped;
+    }
   }
 
-  if (finalStatus === 503 || /high demand|unavailable|overloaded/i.test(finalFriendly)) {
-    const busyError = new Error("Gemini models are experiencing temporary high demand. Please send your message again in a moment.");
-    busyError.status = 503;
-    busyError.code = "MODEL_BUSY";
-    throw busyError;
-  }
-
-  const wrapped = new Error(finalFriendly);
-  wrapped.status = finalStatus >= 400 && finalStatus < 600 ? finalStatus : 500;
-  wrapped.code = lastError?.code || "GEMINI_ERROR";
-  throw wrapped;
+  throw mapFinalError(lastError);
 }
 
 export function getHealthStatus() {
@@ -362,4 +452,52 @@ export async function executeChatRequest(rawBody, replyFn = generateSportifyRepl
       },
     };
   }
+}
+
+export async function handleChatHttpRequest(
+  rawBody,
+  res,
+  { replyFn = generateSportifyReply, streamFn = streamSportifyReply } = {}
+) {
+  let body;
+  try {
+    body = typeof rawBody === "string" ? JSON.parse(rawBody || "{}") : rawBody || {};
+  } catch {
+    return res.status(400).json({ error: "Invalid JSON request body.", code: "INVALID_JSON" });
+  }
+
+  if (body.stream) {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    try {
+      const result = await streamFn(
+        {
+          message: body.message || "",
+          history: body.history || [],
+          attachments: body.attachments || [],
+        },
+        {
+          onChunk: (chunk) => {
+            res.write(`data: ${JSON.stringify({ chunk })}\n\n`);
+          },
+        }
+      );
+      res.write(`data: ${JSON.stringify({ done: true, model: result.model })}\n\n`);
+      return res.end();
+    } catch (error) {
+      res.write(
+        `data: ${JSON.stringify({
+          error: error?.message || "Something went wrong while talking to Sportify AI.",
+          code: error?.code || "CHAT_ERROR",
+        })}\n\n`
+      );
+      return res.end();
+    }
+  }
+
+  const { status, body: payload } = await executeChatRequest(body, replyFn);
+  return res.status(status).json(payload);
 }
