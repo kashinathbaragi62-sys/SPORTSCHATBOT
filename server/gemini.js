@@ -95,18 +95,41 @@ export function extractFriendlyErrorMessage(error) {
 function isRetryableModelError(error) {
   const status = Number(error?.status || error?.statusCode || 0);
   const message = String(error?.message || "").toLowerCase();
+  const isAbort = error?.name === "AbortError" || error?.code === 20;
   return (
+    isAbort ||
     status === 404 ||
     status === 429 ||
     status === 500 ||
+    status === 502 ||
     status === 503 ||
+    status === 504 ||
     message.includes("high demand") ||
     message.includes("unavailable") ||
     message.includes("overloaded") ||
     message.includes("rate limit") ||
     message.includes("quota") ||
-    message.includes("not found")
+    message.includes("not found") ||
+    message.includes("timed out") ||
+    message.includes("timeout") ||
+    message.includes("aborted")
   );
+}
+
+function withTimeout(promise, timeoutMs) {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error("Gemini model request timed out.");
+      err.status = 504;
+      err.code = "MODEL_TIMEOUT";
+      reject(err);
+    }, timeoutMs);
+  });
+
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    clearTimeout(timer);
+  });
 }
 
 export function sanitizeHistory(history) {
@@ -217,14 +240,8 @@ export async function generateSportifyReply(
   { message, history = [], attachments = [] },
   {
     apiKeyOverride,
-    clientFactory = (apiKey) =>
-      new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          timeout: 20000,
-          retryOptions: { attempts: 1 },
-        },
-      }),
+    timeoutMs = 12000,
+    clientFactory = (apiKey) => new GoogleGenAI({ apiKey }),
   } = {}
 ) {
   const apiKey = apiKeyOverride ?? getApiKey();
@@ -251,14 +268,17 @@ export async function generateSportifyReply(
 
   for (const model of candidateModels) {
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config: {
-          systemInstruction: SPORTIFY_SYSTEM_INSTRUCTION,
-          temperature: 0.7,
-        },
-      });
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction: SPORTIFY_SYSTEM_INSTRUCTION,
+            temperature: 0.7,
+          },
+        }),
+        timeoutMs
+      );
 
       const reply = (response?.text || "").trim();
       if (!reply) {

@@ -108,6 +108,31 @@ test("generateSportifyReply automatically falls back on 503 high demand", async 
   assert.equal(result.reply, "A cricket team has 11 players on the field.");
 });
 
+test("generateSportifyReply falls back when a model times out", async () => {
+  const attempted = [];
+  const result = await generateSportifyReply(
+    { message: "Who won Wimbledon 2024?" },
+    {
+      apiKeyOverride: "fake-key",
+      timeoutMs: 25,
+      clientFactory: () => ({
+        models: {
+          generateContent: async ({ model }) => {
+            attempted.push(model);
+            if (attempted.length === 1) {
+              await new Promise((resolve) => setTimeout(resolve, 120));
+            }
+            return { text: "Carlos Alcaraz won Wimbledon 2024 men's singles." };
+          },
+        },
+      }),
+    }
+  );
+
+  assert.equal(attempted.length, 2);
+  assert.equal(result.reply, "Carlos Alcaraz won Wimbledon 2024 men's singles.");
+});
+
 test("GET /api/health and POST /api/chat return expected JSON", async () => {
   const app = createApp({
     chatHandler: async ({ message, history }) => ({
