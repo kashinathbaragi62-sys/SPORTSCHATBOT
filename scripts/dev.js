@@ -34,5 +34,5 @@ function shutdown(exitCode = 0) {
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
-startProcess("server", "node", ["--use-system-ca", "server/index.js"]);
+startProcess("server", "node", ["scripts/start.js"]);
 startProcess("client", "npx", ["vite"]);

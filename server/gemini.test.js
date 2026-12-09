@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import healthHandler from "../api/health.js";
+import { createChatHandler } from "../api/chat.js";
 import {
   buildUserParts,
+  executeChatRequest,
   extractFriendlyErrorMessage,
   generateSportifyReply,
   getApiKey,
   getCandidateModels,
+  getHealthStatus,
   getModel,
   sanitizeHistory,
 } from "./gemini.js";
@@ -138,4 +142,38 @@ test("GET /api/health and POST /api/chat return expected JSON", async () => {
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("serverless /api/health and /api/chat handlers work across platforms", async () => {
+  const createMockRes = () => {
+    const out = { statusCode: 200, headers: {}, body: null };
+    return {
+      out,
+      setHeader(k, v) { out.headers[k] = v; },
+      status(code) { out.statusCode = code; return this; },
+      json(payload) { out.body = payload; return this; },
+    };
+  };
+
+  const healthRes = createMockRes();
+  healthHandler({}, healthRes);
+  assert.equal(healthRes.out.statusCode, 200);
+  assert.deepEqual(healthRes.out.body, getHealthStatus());
+
+  const chatHandler = createChatHandler(async ({ message }) => ({
+    reply: `Serverless reply: ${message}`,
+    model: "gemini-3.5-flash-lite",
+  }));
+
+  const getRes = createMockRes();
+  await chatHandler({ method: "GET" }, getRes);
+  assert.equal(getRes.out.statusCode, 405);
+
+  const postRes = createMockRes();
+  await chatHandler({ method: "POST", body: JSON.stringify({ message: "FIFA World Cup" }) }, postRes);
+  assert.equal(postRes.out.statusCode, 200);
+  assert.equal(postRes.out.body.reply, "Serverless reply: FIFA World Cup");
+
+  const execRes = await executeChatRequest({ message: "NBA" }, async ({ message }) => ({ reply: message }));
+  assert.equal(execRes.status, 200);
 });

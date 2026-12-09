@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
-import { generateSportifyReply, getApiKey, getModel } from "./gemini.js";
+import { executeChatRequest, generateSportifyReply, getApiKey, getHealthStatus } from "./gemini.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,26 +18,12 @@ export function createApp({ chatHandler = generateSportifyReply } = {}) {
   app.use(express.json({ limit: "12mb" }));
 
   app.get("/api/health", (_req, res) => {
-    res.json({
-      ok: true,
-      service: "Sportify AI",
-      configured: Boolean(getApiKey()),
-      model: getModel(),
-    });
+    res.json(getHealthStatus());
   });
 
   app.post("/api/chat", async (req, res) => {
-    try {
-      const { message = "", history = [], attachments = [] } = req.body || {};
-      const result = await chatHandler({ message, history, attachments });
-      res.json(result);
-    } catch (error) {
-      const status = Number.isInteger(error?.status) ? error.status : 500;
-      res.status(status).json({
-        error: error?.message || "Something went wrong while talking to Sportify AI.",
-        code: error?.code || "CHAT_ERROR",
-      });
-    }
+    const { status, body } = await executeChatRequest(req.body, chatHandler);
+    res.status(status).json(body);
   });
 
   if (fs.existsSync(path.join(DIST_DIR, "index.html"))) {

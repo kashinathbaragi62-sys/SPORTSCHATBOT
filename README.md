@@ -28,3 +28,14 @@ A modern, minimal AI Sports Chatbot powered by Google Gemini, featuring a soft g
 - `npm run build` — Builds the production frontend into `dist/`
 - `npm start` — Runs the production Express server serving both `/api/*` and `dist/`
 - `npm test` — Runs backend unit and API route tests
+
+## Deployment
+
+### Vercel
+- Included serverless routes (`api/health.js`, `api/chat.js`) and `vercel.json` work automatically with Vercel's Vite build.
+- Add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL=gemini-3.5-flash-lite`) under **Project Settings → Environment Variables**, then redeploy.
+
+### Render / Railway / Node Hosting
+- **Build Command:** `npm install && npm run build`
+- **Start Command:** `npm start`
+- Add `GEMINI_API_KEY` (and optionally `GEMINI_MODEL=gemini-3.5-flash-lite`) in your service **Environment Variables**.

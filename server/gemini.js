@@ -230,7 +230,7 @@ export async function generateSportifyReply(
   const apiKey = apiKeyOverride ?? getApiKey();
   if (!apiKey) {
     const err = new Error(
-      "Gemini API key is not configured yet. Add GEMINI_API_KEY to a .env file in the project root and restart the server."
+      "Gemini API key is not configured yet. Set GEMINI_API_KEY in your .env file or deployment environment variables."
     );
     err.status = 503;
     err.code = "API_KEY_MISSING";
@@ -276,7 +276,7 @@ export async function generateSportifyReply(
 
       if (status === 401 || status === 403 || /api key/i.test(friendly)) {
         const authError = new Error(
-          "Your Gemini API key appears invalid or unauthorized. Please check GEMINI_API_KEY in .env."
+          "Your Gemini API key appears invalid or unauthorized. Please check GEMINI_API_KEY in your environment variables."
         );
         authError.status = 401;
         authError.code = "API_KEY_INVALID";
@@ -315,4 +315,31 @@ export async function generateSportifyReply(
   wrapped.status = finalStatus >= 400 && finalStatus < 600 ? finalStatus : 500;
   wrapped.code = lastError?.code || "GEMINI_ERROR";
   throw wrapped;
+}
+
+export function getHealthStatus() {
+  return {
+    ok: true,
+    service: "Sportify AI",
+    configured: Boolean(getApiKey()),
+    model: getModel(),
+  };
+}
+
+export async function executeChatRequest(rawBody, replyFn = generateSportifyReply) {
+  try {
+    const body = typeof rawBody === "string" ? JSON.parse(rawBody || "{}") : rawBody || {};
+    const { message = "", history = [], attachments = [] } = body;
+    const result = await replyFn({ message, history, attachments });
+    return { status: 200, body: result };
+  } catch (error) {
+    const status = Number.isInteger(error?.status) ? error.status : 500;
+    return {
+      status,
+      body: {
+        error: error?.message || "Something went wrong while talking to Sportify AI.",
+        code: error?.code || "CHAT_ERROR",
+      },
+    };
+  }
 }

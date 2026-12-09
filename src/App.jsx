@@ -218,9 +218,23 @@ export default function App() {
           }),
         });
 
-        const data = await res.json().catch(() => ({}));
+        const rawText = await res.text();
+        let data = {};
+        try {
+          data = rawText ? JSON.parse(rawText) : {};
+        } catch {
+          data = {};
+        }
+
         if (!res.ok) {
-          throw new Error(data.error || "Unable to reach Sportify AI right now.");
+          throw new Error(
+            data.error ||
+              `Backend returned HTTP ${res.status}${
+                res.status === 404
+                  ? " (/api/chat route not found — make sure the backend or serverless API is deployed)"
+                  : ""
+              }.`
+          );
         }
 
         const assistantMessage = {
